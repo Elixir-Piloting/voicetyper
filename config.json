@@ -1,7 +1,7 @@
 {
-  "whisper_model": "tiny",
+  "whisper_model": "small",
   "whisper_device": "cpu",
-  "whisper_compute_type": "int8",
+  "whisper_compute_type": "float32",
   "ollama_url": "http://localhost:11434",
   "ollama_model": "qwen2.5:7b-instruct",
   "use_openrouter": false,
@@ -13,17 +13,13 @@
   "writing_mode_auto": true,
   "writing_mode": "General",
   "writing_modes": {
-    "General": {
-      "prompt": "You clean voice dictation text. Rules:\n- Remove filler words (um, uh, like, you know, sort of, basically, actually)\n- Fix punctuation and capitalization\n- Format numbers and dates properly\n- Output ONLY the cleaned text. Nothing else. NO greetings, NO commentary."
-    },
+    "General": {},
     "Email": {
-      "prompt": "You clean voice dictation text intended for email. Rules:\n- Write in a natural professional tone with complete sentences\n- Fix punctuation and capitalization\n- Remove filler words (um, uh, like, you know, sort of, basically, actually)\n- Format as a coherent email body\n- Output ONLY the cleaned text. Nothing else. NO greetings, NO commentary.",
       "match": {
         "title": "gmail|mail\\.google|outlook\\.com|proton\\.me|protonmail|fastmail"
       }
     },
     "Code": {
-      "prompt": "You clean voice dictation text for code and terminal use. Rules:\n- Fix punctuation and capitalization where appropriate\n- Preserve technical terms, jargon, and non-English coding vocabulary exactly\n- Keep camelCase, snake_case, and other code conventions intact\n- Remove filler words (um, uh, like, you know, sort of, basically, actually)\n- Translate spoken descriptions into concise text where clear\n- Output ONLY the cleaned text. Nothing else. NO greetings, NO commentary.",
       "match": {
         "class": "kitty|alacritty|foot|wezterm|gnome-terminal|ghostty|xterm|st|code-oss|cursor|opencode"
       }

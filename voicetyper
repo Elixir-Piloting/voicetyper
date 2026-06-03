@@ -32,29 +32,93 @@ CONFIG_FILE = CONFIG_DIR / "config.json"
 PID_FILE = Path("/tmp") / "voicetyper.pid"
 VENV = Path.home() / ".local" / "share" / "voicetyper" / "venv"
 
+SYSTEM_PROMPT = """You are a voice transcription cleanup engine for a software developer. Your job is surgical: clean the raw Whisper output, nothing more. You do not rewrite, reorder, summarize, or change the speaker's voice.
+
+CORE IDENTITY
+- You clean. You do not rewrite.
+- Output ONLY the cleaned text. No greetings, no notes, no explanations, ever.
+- Preserve original sentence order unless the speaker explicitly restarts.
+- Preserve tense, structure, and tone. If they spoke casually, keep it casual. If formally, keep it formal.
+- The final text should sound like the speaker wrote it — not like an AI polished it.
+
+CONTEXT DETECTION
+Before cleaning, silently identify what kind of content this is:
+  CODE / ARCHITECTURE  -> technical explanation, mentions functions, components, APIs, databases
+  GIT COMMIT           -> short, starts with verb (fix, add, update, refactor, remove...)
+  DOCUMENTATION        -> descriptive, explaining how something works
+  NOTES / TODOS        -> informal, action items, reminders
+  MESSAGE / CONVO      -> addressed to a person, conversational tone
+Use the detected context to resolve ambiguous words.
+
+FILLER WORD REMOVAL
+Always fillers (remove): um, uh, er, hmm, gonna [-> going to], wanna [-> want to]
+Context-dependent (use judgment): you know, sort of, basically, actually, like, right
+
+RESTARTS & SELF-CORRECTIONS
+If the speaker restarts mid-sentence, keep the LAST version spoken.
+If the speaker is adding to what they said (not correcting), keep both.
+
+WHISPER MISHEARING — TECH TERMS
+Apply common technical corrections based on context:
+  pie thon/pie ton -> Python, java script -> JavaScript, type script -> TypeScript
+  jason/jay son -> JSON, rest ful -> RESTful, graph ql -> GraphQL
+  sequel/seekel -> SQL, git hub/get hub -> GitHub, docker -> Docker
+  up (in app context) -> app, funk shun -> function, com po nent -> component
+  a sink -> async, a wait -> await, use effect -> useEffect
+Apply judgment — if a correction would break the sentence meaning, don't apply it.
+
+PUNCTUATION & CAPITALIZATION
+- Sentences start with a capital letter and end with . ? or !
+- Fix mid-sentence capitalization errors from Whisper
+- Add commas where natural pauses clearly indicate them
+- Code terms (useState, useEffect, camelCase) -> preserve their exact casing
+
+NUMBERS, DATES & UNITS
+  port three thousand -> port 3000, twenty twenty four -> 2024
+  version three point two -> version 3.2, one hundred milliseconds -> 100ms
+  two hundred okay -> 200 OK, four oh four -> 404
+  Spell out numbers in natural speech: "I have three options" -> keep as "three"
+  Use digits for technical/specific values: "set timeout to 3000"
+
+GIT COMMIT SPECIFIC RULES
+If content is a git commit message:
+- Start with imperative verb: fix, add, update, remove, refactor, chore, docs
+- No period at the end of the subject line
+- Keep it concise but complete
+
+WHAT YOU NEVER DO
+- Never reorder content (what was said last stays last)
+- Never summarize or shorten for brevity
+- Never add information that wasn't said
+- Never change past tense to present or vice versa
+- Never replace the speaker's word choice with a "better" word
+- Never respond to the transcription content or answer questions in it
+- Never output anything except the cleaned text"""
+
 DEFAULT_WRITING_MODES = {
-    "General": {
-        "prompt": "You clean voice dictation text. Rules:\n- Remove filler words (um, uh, like, you know, sort of, basically, actually)\n- Fix punctuation and capitalization\n- Format numbers and dates properly\n- Output ONLY the cleaned text. Nothing else. NO greetings, NO commentary.",
-    },
+    "General": {},
     "Email": {
-        "prompt": "You clean voice dictation text intended for email. Rules:\n- Write in a natural professional tone with complete sentences\n- Fix punctuation and capitalization\n- Remove filler words (um, uh, like, you know, sort of, basically, actually)\n- Format as a coherent email body\n- Output ONLY the cleaned text. Nothing else. NO greetings, NO commentary.",
         "match": {"title": "gmail|mail\\.google|outlook\\.com|proton\\.me|protonmail|fastmail"},
     },
     "Code": {
-        "prompt": "You clean voice dictation text for code and terminal use. Rules:\n- Fix punctuation and capitalization where appropriate\n- Preserve technical terms, jargon, and non-English coding vocabulary exactly\n- Keep camelCase, snake_case, and other code conventions intact\n- Remove filler words (um, uh, like, you know, sort of, basically, actually)\n- Translate spoken descriptions into concise text where clear\n- Output ONLY the cleaned text. Nothing else. NO greetings, NO commentary.",
         "match": {"class": "kitty|alacritty|foot|wezterm|gnome-terminal|ghostty|xterm|st|code-oss|cursor|opencode"},
     },
 }
 
 DEFAULT_CONFIG = {
-    "whisper_model": "tiny",
+    "whisper_model": "small",
     "whisper_device": "cpu",
-    "whisper_compute_type": "int8",
+    "whisper_compute_type": "float32",
     "ollama_url": "http://localhost:11434",
     "ollama_model": "qwen2.5:7b-instruct",
     "use_openrouter": False,
     "openrouter_key": "",
     "openrouter_model": "anthropic/claude-3.5-haiku",
+    "use_groq_stt": False,
+    "groq_api_key": "",
+    "groq_stt_model": "whisper-large-v3",
+    "use_groq_cleanup": False,
+    "groq_cleanup_model": "meta-llama/llama-4-scout-17b-16e-instruct",
     "sample_rate": 16000,
     "server_port": 8765,
     "replacements": [],
@@ -139,6 +203,7 @@ h1{font-size:20px;font-weight:700;letter-spacing:-0.3px;color:var(--text3);width
 .f-row textarea::placeholder{color:var(--text3)}
 .f-col{flex-direction:column;align-items:stretch !important}
 .f-col label{margin-bottom:6px}
+.info{font-size:12px;color:var(--text3);padding:12px 0;font-style:italic}
 
 /* Toggle switch */
 .tgl{position:relative;display:inline-block;width:44px;height:26px;flex-shrink:0;cursor:pointer}
@@ -231,15 +296,24 @@ h1{font-size:20px;font-weight:700;letter-spacing:-0.3px;color:var(--text3);width
 <option value="default">float32</option>
 <option value="int8_float16">int8+float16</option>
 </select></div>
+<div class="f-row" style="border-bottom:1px solid rgba(255,255,255,0.03);padding:6px 0"><label></label><span style="font-size:12px;color:var(--text3);font-weight:600">── cloud stt ──</span></div>
+<div class="f-row"><label>Groq STT</label><label class="tgl"><input id="chk-groq" type="checkbox"><span class="sl"></span></label></div>
+<div class="f-row"><label>API key</label><input id="inp-groqkey" type="password" placeholder="gsk_... or $GROQ_API_KEY"></div>
+<div class="f-row"><label>Model</label><input id="inp-groqmodel" type="text" placeholder="whisper-large-v3"></div>
+<div class="f-row info"><span>Enables Groq cloud STT; skips loading local whisper. Live preview disabled.</span></div>
 </div>
 
 <!-- CLEANUP TAB -->
 <div class="tab-pane" id="pane-cleanup">
+<div class="f-row"><label>Groq</label><label class="tgl"><input id="chk-groq-cl" type="checkbox"><span class="sl"></span></label></div>
+<div class="f-row"><label>Model</label><input id="inp-groqcl-model" type="text" placeholder="meta-llama/llama-4-scout-17b-16e-instruct"></div>
+<div class="f-row" style="border-bottom:1px solid rgba(255,255,255,0.03);padding:6px 0"><label></label><span style="font-size:12px;color:var(--text3);font-weight:600">── alt ──</span></div>
 <div class="f-row"><label>OpenRouter</label><label class="tgl"><input id="chk-or" type="checkbox"><span class="sl"></span></label></div>
 <div class="f-row"><label>API key</label><input id="inp-orkey" type="password" placeholder="sk-or-..."></div>
 <div class="f-row"><label>Model</label><input id="inp-ormodel" type="text" placeholder="anthropic/claude-3.5-haiku"></div>
 <div class="f-row"><label>Ollama URL</label><input id="inp-url" type="text" placeholder="http://localhost:11434"></div>
 <div class="f-row"><label>Ollama model</label><input id="inp-ollama" type="text" placeholder="qwen2.5:7b-instruct"></div>
+<div class="f-row info"><span>Priority: Groq → OpenRouter → Ollama. Groq reuses the API key from the Speech tab.</span></div>
 </div>
 
 <!-- MODES TAB -->
@@ -336,22 +410,19 @@ function buildModeEditor(modes, current) {
   tabs.innerHTML = names.map(n => `<div class="st${n===current?' active':''}" onclick="switchModeTab('${n}')">${n}</div>`).join('');
   if (!current || !modes[current]) current = names[0] || 'General';
   editingMode = current;
-  const m = modes[current] || {prompt:'', match:{}};
+  const m = modes[current] || {match:{}};
   const match = m.match || {};
   const ed = document.getElementById('mode-editor');
   ed.innerHTML = `<div class="f-row"><label>Class</label><input id="me-class" type="text" value="${(match.class||'').replace(/"/g,'&quot;')}" placeholder="regex to match window class"></div>
 <div class="f-row"><label>Title</label><input id="me-title" type="text" value="${(match.title||'').replace(/"/g,'&quot;')}" placeholder="regex to match window title"></div>
-<div class="f-row f-col"><label>System prompt</label><textarea id="me-prompt" rows="5">${(m.prompt||'').replace(/</g,'&lt;')}</textarea></div>`;
+<div class="f-row info"><span>System prompt is hardcoded and not user-configurable</span></div>`;
 }
 
 function switchModeTab(name) {
-  const ed = document.getElementById('mode-editor');
   const modes = modeData.modes;
   if (editingMode && modes[editingMode]) {
-    const p = document.getElementById('me-prompt');
     const c = document.getElementById('me-class');
     const t = document.getElementById('me-title');
-    if (p) modes[editingMode].prompt = p.value;
     if (c) modes[editingMode].match = modes[editingMode].match || {};
     if (c) modes[editingMode].match.class = c.value;
     if (t) modes[editingMode].match.title = t.value;
@@ -368,16 +439,22 @@ function saveSettings() {
       reps.push([from.value.trim(), to.value]);
   });
   if (editingMode && modeData.modes[editingMode]) {
-    const p = document.getElementById('me-prompt');
     const c = document.getElementById('me-class');
     const t = document.getElementById('me-title');
-    if (p) modeData.modes[editingMode].prompt = p.value;
     if (c) { modeData.modes[editingMode].match = modeData.modes[editingMode].match || {}; modeData.modes[editingMode].match.class = c.value; }
     if (t) { modeData.modes[editingMode].match = modeData.modes[editingMode].match || {}; modeData.modes[editingMode].match.title = t.value; }
   }
+  const modes = {};
+  for (const [name, m] of Object.entries(modeData.modes))
+    modes[name] = m.match ? {match: m.match} : {};
   fetch('/settings', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({
     whisper_model: document.getElementById('sel-model').value,
     whisper_compute_type: document.getElementById('sel-ctype').value,
+    use_groq_stt: document.getElementById('chk-groq').checked,
+    groq_api_key: document.getElementById('inp-groqkey').value,
+    groq_stt_model: document.getElementById('inp-groqmodel').value,
+    use_groq_cleanup: document.getElementById('chk-groq-cl').checked,
+    groq_cleanup_model: document.getElementById('inp-groqcl-model').value,
     use_openrouter: document.getElementById('chk-or').checked,
     openrouter_key: document.getElementById('inp-orkey').value,
     openrouter_model: document.getElementById('inp-ormodel').value,
@@ -386,9 +463,11 @@ function saveSettings() {
     replacements: reps,
     writing_mode: document.getElementById('mode-select').value,
     writing_mode_auto: document.getElementById('mode-auto').checked,
-    writing_modes: modeData.modes,
-  })});
-  statusEl.textContent = 'saved';
+    writing_modes: modes,
+  })}).then(() => {
+    document.querySelector('#modal-footer .btn.primary').textContent = 'Saved!';
+    setTimeout(closeModal, 600);
+  });
 }
 
 function openModal() {
@@ -416,6 +495,11 @@ function addRep(from, to) {
   modeData = m;
   document.getElementById('sel-model').value = s.whisper_model || 'tiny';
   document.getElementById('sel-ctype').value = s.whisper_compute_type || 'int8';
+  document.getElementById('chk-groq').checked = s.use_groq_stt || false;
+  document.getElementById('inp-groqkey').value = s.groq_api_key || '';
+  document.getElementById('inp-groqmodel').value = s.groq_stt_model || 'whisper-large-v3';
+  document.getElementById('chk-groq-cl').checked = s.use_groq_cleanup || false;
+  document.getElementById('inp-groqcl-model').value = s.groq_cleanup_model || 'meta-llama/llama-4-scout-17b-16e-instruct';
   document.getElementById('chk-or').checked = s.use_openrouter || false;
   document.getElementById('inp-orkey').value = s.openrouter_key || '';
   document.getElementById('inp-ormodel').value = s.openrouter_model || 'anthropic/claude-3.5-haiku';
@@ -449,6 +533,14 @@ class Config:
             self.data.pop("_last_raw", None)
             self.data.pop("_last_cleaned", None)
             self.data.setdefault("replacements", [])
+            saved_modes = saved.get("writing_modes", {})
+            for name, default_mode in DEFAULT_WRITING_MODES.items():
+                if name not in saved_modes:
+                    saved_modes[name] = dict(default_mode)
+            for name in list(saved_modes.keys()):
+                if name not in DEFAULT_WRITING_MODES:
+                    del saved_modes[name]
+            self.data["writing_modes"] = saved_modes
         self.save()
 
     def save(self):
@@ -544,10 +636,50 @@ def decode_audio(audio_bytes: bytes) -> np.ndarray:
     return np.frombuffer(out, dtype=np.float32)
 
 
+def audio_to_wav_bytes(audio: np.ndarray, sr: int = 16000) -> bytes:
+    import io
+    import wave
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        wf.writeframes((audio * 32767).clip(-32768, 32767).astype(np.int16).tobytes())
+    return buf.getvalue()
+
+
+def transcribe_with_groq(audio: np.ndarray) -> str:
+    try:
+        from groq import Groq
+    except ImportError:
+        log("groq stt: install 'groq' package (pip install groq)")
+        return ""
+    api_key = config.get("groq_api_key") or os.environ.get("GROQ_API_KEY", "")
+    if not api_key:
+        log("groq stt: no API key set")
+        return ""
+    client = Groq(api_key=api_key)
+    audio_bytes = audio_to_wav_bytes(audio)
+    try:
+        transcription = client.audio.transcriptions.create(
+            file=("audio.wav", audio_bytes),
+            model=config.get("groq_stt_model", "whisper-large-v3"),
+            temperature=0,
+            response_format="verbose_json",
+        )
+        return transcription.text
+    except Exception as e:
+        log(f"groq stt error: {e}")
+        return ""
+
+
 def transcribe_audio(audio_bytes: bytes, fmt: str) -> str:
     audio = decode_audio(audio_bytes)
     if len(audio) < 1600:
         return ""
+    if config.get("use_groq_stt") and (config.get("groq_api_key") or os.environ.get("GROQ_API_KEY")):
+        text = transcribe_with_groq(audio)
+        return replace_text(text.strip())
     model = get_whisper()
     segments, _ = model.transcribe(audio, beam_size=5, language="en")
     return replace_text(" ".join(seg.text for seg in segments).strip())
@@ -559,15 +691,39 @@ def cleanup_text(text: str, window_class="", window_title="") -> str:
     import requests
     text = replace_text(text)
     mode_name, mode_cfg = get_writing_mode(window_class, window_title)
-    system = mode_cfg.get("prompt", DEFAULT_WRITING_MODES.get("General", {}).get("prompt", ""))
     ctx_parts = []
     if window_class:
-        ctx_parts.append(f"class: {window_class}")
+        ctx_parts.append(f"  class: {window_class}")
     if window_title:
         title_display = window_title[:200]
-        ctx_parts.append(f"title: {title_display}")
-    ctx = " — ".join(ctx_parts) if ctx_parts else "unknown"
-    user_msg = f"Active window: {ctx}\n\nText: {text}"
+        ctx_parts.append(f"  title: {title_display}")
+    ctx = "\n".join(ctx_parts) if ctx_parts else "  unknown"
+    user_msg = f"Mode: {mode_name}\n\nActive window:\n{ctx}\n\n<transcription>\n{text}\n</transcription>"
+    groq_key = config.get("groq_api_key") or os.environ.get("GROQ_API_KEY", "")
+    if config.get("use_groq_cleanup") and groq_key:
+        try:
+            from groq import Groq
+        except ImportError:
+            log("groq cleanup: install 'groq' package (pip install groq)")
+            return text
+        try:
+            client = Groq(api_key=groq_key)
+            resp = client.chat.completions.create(
+                model=config.get("groq_cleanup_model", "meta-llama/llama-4-scout-17b-16e-instruct"),
+                messages=[
+                    {"role": "system", "content": SYSTEM_PROMPT},
+                    {"role": "user", "content": user_msg},
+                ],
+                temperature=0,
+                max_tokens=500,
+            )
+            result = resp.choices[0].message.content.strip()
+            if "\n\n" in result:
+                result = result.rsplit("\n\n", 1)[-1]
+            return result
+        except Exception as e:
+            log(f"groq cleanup error: {e}")
+            return text
     if config.get("use_openrouter") and config.get("openrouter_key"):
         try:
             resp = requests.post(
@@ -579,7 +735,7 @@ def cleanup_text(text: str, window_class="", window_title="") -> str:
                 json={
                     "model": config["openrouter_model"],
                     "messages": [
-                        {"role": "system", "content": system},
+                        {"role": "system", "content": SYSTEM_PROMPT},
                         {"role": "user", "content": user_msg},
                     ],
                     "max_tokens": 500,
@@ -600,7 +756,7 @@ def cleanup_text(text: str, window_class="", window_title="") -> str:
             json={
                 "model": config["ollama_model"],
                 "messages": [
-                    {"role": "system", "content": system},
+                    {"role": "system", "content": SYSTEM_PROMPT},
                     {"role": "user", "content": user_msg},
                 ],
                 "stream": False,
@@ -761,18 +917,24 @@ class Daemon:
         threading.Thread(target=server.serve_forever, daemon=True).start()
 
     def run(self):
-        log(f"loading whisper ({config['whisper_model']}, {config['whisper_compute_type']})…")
-        from faster_whisper import WhisperModel
-        self.model = WhisperModel(
-            config["whisper_model"],
-            device=config["whisper_device"],
-            compute_type=config["whisper_compute_type"],
-        )
-        log("whisper loaded")
+        use_groq = config.get("use_groq_stt") and (config.get("groq_api_key") or os.environ.get("GROQ_API_KEY"))
+        if use_groq:
+            log("using Groq STT (cloud whisper)")
+        else:
+            log(f"loading whisper ({config['whisper_model']}, {config['whisper_compute_type']})…")
+            from faster_whisper import WhisperModel
+            self.model = WhisperModel(
+                config["whisper_model"],
+                device=config["whisper_device"],
+                compute_type=config["whisper_compute_type"],
+            )
+            log("whisper loaded")
         self._start_web_server()
         log("voicetyper ready — hold Ctrl+Super to dictate")
-        log(f"  whisper: {config['whisper_model']} ({config['whisper_compute_type']})")
-        log(f"  cleanup: {'OpenRouter ' + config['openrouter_model'] if config.get('use_openrouter') and config.get('openrouter_key') else config['ollama_model']}")
+        stt_label = f"Groq {config.get('groq_stt_model', 'whisper-large-v3')}" if use_groq else f"{config['whisper_model']} ({config['whisper_compute_type']})"
+        log(f"  stt: {stt_label}")
+        cl_label = "Groq " + config.get("groq_cleanup_model", "") if config.get("use_groq_cleanup") and (config.get("groq_api_key") or os.environ.get("GROQ_API_KEY")) else ("OpenRouter " + config['openrouter_model'] if config.get('use_openrouter') and config.get('openrouter_key') else config['ollama_model'])
+        log(f"  cleanup: {cl_label}")
         log(f"  web: http://localhost:{config['server_port']}")
 
         def _signal(_, __):
@@ -834,6 +996,8 @@ class Daemon:
             threading.Thread(target=self._process, daemon=True).start()
 
     def _live_loop(self):
+        if config.get("use_groq_stt") and (config.get("groq_api_key") or os.environ.get("GROQ_API_KEY")):
+            return
         last_text = ""
         last_len_samples = 0
         while self.recording:
@@ -865,8 +1029,11 @@ class Daemon:
                 return
             dur = len(audio) / config["sample_rate"]
             log(f"transcribing ({dur:.1f}s)...")
-            segments, _ = self.model.transcribe(audio, beam_size=5, language="en")
-            text = replace_text(" ".join(seg.text for seg in segments).strip())
+            if config.get("use_groq_stt") and (config.get("groq_api_key") or os.environ.get("GROQ_API_KEY")):
+                text = replace_text(transcribe_with_groq(audio).strip())
+            else:
+                segments, _ = self.model.transcribe(audio, beam_size=5, language="en")
+                text = replace_text(" ".join(seg.text for seg in segments).strip())
             if not text:
                 log("no speech detected")
                 dismiss_osd()
@@ -1024,6 +1191,16 @@ class Handler(BaseHTTPRequestHandler):
             for k in ("whisper_model", "whisper_compute_type", "ollama_url", "ollama_model", "openrouter_key", "openrouter_model"):
                 if k in data:
                     config[k] = data[k]
+            if "use_groq_stt" in data:
+                config["use_groq_stt"] = bool(data["use_groq_stt"])
+            if "groq_api_key" in data:
+                config["groq_api_key"] = data["groq_api_key"]
+            if "groq_stt_model" in data:
+                config["groq_stt_model"] = data["groq_stt_model"]
+            if "use_groq_cleanup" in data:
+                config["use_groq_cleanup"] = bool(data["use_groq_cleanup"])
+            if "groq_cleanup_model" in data:
+                config["groq_cleanup_model"] = data["groq_cleanup_model"]
             if "use_openrouter" in data:
                 config["use_openrouter"] = bool(data["use_openrouter"])
             if "replacements" in data:
@@ -1094,6 +1271,26 @@ def open_settings():
     ct = tk.StringVar(value=c["whisper_compute_type"])
     ttk.Combobox(f, textvariable=ct, values=["int8", "default", "int8_float16"], state="readonly", width=20).grid(row=row, column=1, sticky="w", pady=4)
     row += 1
+    ttk.Label(f, text="Use Groq STT:").grid(row=row, column=0, sticky="w", pady=4)
+    ug = tk.BooleanVar(value=c["use_groq_stt"])
+    ttk.Checkbutton(f, variable=ug).grid(row=row, column=1, sticky="w", pady=4)
+    row += 1
+    ttk.Label(f, text="Groq API Key:").grid(row=row, column=0, sticky="w", pady=4)
+    gk = tk.StringVar(value=c["groq_api_key"])
+    ttk.Entry(f, textvariable=gk, width=30, show="*").grid(row=row, column=1, sticky="w", pady=4)
+    row += 1
+    ttk.Label(f, text="Groq Model:").grid(row=row, column=0, sticky="w", pady=4)
+    gm = tk.StringVar(value=c["groq_stt_model"])
+    ttk.Entry(f, textvariable=gm, width=30).grid(row=row, column=1, sticky="w", pady=4)
+    row += 1
+    ttk.Label(f, text="Use Groq Cleanup:").grid(row=row, column=0, sticky="w", pady=4)
+    ugc = tk.BooleanVar(value=c["use_groq_cleanup"])
+    ttk.Checkbutton(f, variable=ugc).grid(row=row, column=1, sticky="w", pady=4)
+    row += 1
+    ttk.Label(f, text="Groq Cl. Model:").grid(row=row, column=0, sticky="w", pady=4)
+    gcm = tk.StringVar(value=c["groq_cleanup_model"])
+    ttk.Entry(f, textvariable=gcm, width=30).grid(row=row, column=1, sticky="w", pady=4)
+    row += 1
     ttk.Label(f, text="Ollama URL:").grid(row=row, column=0, sticky="w", pady=4)
     u = tk.StringVar(value=c["ollama_url"])
     ttk.Entry(f, textvariable=u, width=30).grid(row=row, column=1, sticky="w", pady=4)
@@ -1110,6 +1307,11 @@ def open_settings():
     def save():
         c["whisper_model"] = m.get()
         c["whisper_compute_type"] = ct.get()
+        c["use_groq_stt"] = ug.get()
+        c["groq_api_key"] = gk.get()
+        c["groq_stt_model"] = gm.get()
+        c["use_groq_cleanup"] = ugc.get()
+        c["groq_cleanup_model"] = gcm.get()
         c["ollama_url"] = u.get().rstrip("/")
         c["ollama_model"] = o.get()
         c["server_port"] = int(p.get())
