@@ -1,0 +1,1075 @@
+#!/home/dog/.local/share/voicetyper/venv/bin/python3
+"""
+voicetyper — voice dictation with live transcription + AI cleanup.
+
+Modes:
+  voicetyper                 Hotkey daemon (Ctrl+Super) + background web UI
+  voicetyper --serve         Web UI only (http://localhost:8765)
+  voicetyper --settings      Settings window
+  voicetyper --status        Check if running
+  voicetyper --kill          Stop daemon
+"""
+
+import base64
+import json
+import os
+import queue
+import select
+import signal
+import socketserver
+import subprocess
+import sys
+import threading
+import time
+from http.server import HTTPServer, BaseHTTPRequestHandler
+from pathlib import Path
+
+import sounddevice as sd
+import numpy as np
+
+CONFIG_DIR = Path.home() / ".config" / "voicetyper"
+CONFIG_FILE = CONFIG_DIR / "config.json"
+PID_FILE = Path("/tmp") / "voicetyper.pid"
+VENV = Path.home() / ".local" / "share" / "voicetyper" / "venv"
+
+DEFAULT_WRITING_MODES = {
+    "General": {
+        "prompt": "You clean voice dictation text. Rules:\n- Remove filler words (um, uh, like, you know, sort of, basically, actually)\n- Fix punctuation and capitalization\n- Format numbers and dates properly\n- Output ONLY the cleaned text. Nothing else. NO greetings, NO commentary.",
+    },
+    "Email": {
+        "prompt": "You clean voice dictation text intended for email. Rules:\n- Write in a natural professional tone with complete sentences\n- Fix punctuation and capitalization\n- Remove filler words (um, uh, like, you know, sort of, basically, actually)\n- Format as a coherent email body\n- Output ONLY the cleaned text. Nothing else. NO greetings, NO commentary.",
+        "match": {"title": "gmail|mail\\.google|outlook\\.com|proton\\.me|protonmail|fastmail"},
+    },
+    "Code": {
+        "prompt": "You clean voice dictation text for code and terminal use. Rules:\n- Fix punctuation and capitalization where appropriate\n- Preserve technical terms, jargon, and non-English coding vocabulary exactly\n- Keep camelCase, snake_case, and other code conventions intact\n- Remove filler words (um, uh, like, you know, sort of, basically, actually)\n- Translate spoken descriptions into concise text where clear\n- Output ONLY the cleaned text. Nothing else. NO greetings, NO commentary.",
+        "match": {"class": "kitty|alacritty|foot|wezterm|gnome-terminal|ghostty|xterm|st|code-oss|cursor|opencode"},
+    },
+}
+
+DEFAULT_CONFIG = {
+    "whisper_model": "tiny",
+    "whisper_device": "cpu",
+    "whisper_compute_type": "int8",
+    "ollama_url": "http://localhost:11434",
+    "ollama_model": "qwen2.5:7b-instruct",
+    "use_openrouter": False,
+    "openrouter_key": "",
+    "openrouter_model": "anthropic/claude-3.5-haiku",
+    "sample_rate": 16000,
+    "server_port": 8765,
+    "replacements": [],
+    "writing_mode_auto": True,
+    "writing_mode": "General",
+    "writing_modes": dict(DEFAULT_WRITING_MODES),
+}
+
+HTML = """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>voicetyper</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',system-ui,sans-serif;background:#0d0d0d;color:#e0e0e0;display:flex;justify-content:center;align-items:flex-start;min-height:100vh}
+#app{width:620px;padding:32px 40px;display:flex;flex-direction:column;align-items:center;gap:20px}
+h1{font-size:22px;font-weight:600;letter-spacing:-0.4px;color:#555;width:100%}
+#mode-bar{width:100%;display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+#mode-bar select{background:#1a1a1a;border:1px solid #333;border-radius:8px;color:#ccc;padding:8px 12px;font-size:15px;min-width:140px}
+#mode-bar select:focus{outline:none;border-color:#555}
+#mode-bar .mode-label{font-size:13px;color:#666}
+#mode-bar .auto-toggle{display:flex;align-items:center;gap:6px;font-size:14px;color:#888;cursor:pointer}
+#mode-bar .auto-toggle input[type=checkbox]{width:18px;height:18px;accent-color:#f44;cursor:pointer}
+#live-box{width:100%;min-height:72px;background:#111;border:1px solid #282828;border-radius:14px;padding:20px;font-size:18px;line-height:1.6;color:#d0d0d0;white-space:pre-wrap;word-wrap:break-word;transition:border-color 0.15s}
+#live-box.recording{border-color:#f44;box-shadow:0 0 24px rgba(255,68,68,0.1)}
+#status{font-size:14px;color:#555}
+#results{width:100%;display:flex;flex-direction:column;gap:16px}
+.card{background:#141414;border:1px solid #252525;border-radius:12px;padding:18px 20px}
+.card-label{font-size:11px;font-weight:600;color:#555;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:8px}
+.card-text{font-size:15px;line-height:1.6;color:#ccc;word-wrap:break-word;min-height:22px;white-space:pre-wrap}
+#cleaned-text{color:#e8e8e8}
+.btn-row{display:flex;gap:10px;flex-wrap:wrap;justify-content:center}
+.btn{padding:8px 20px;border-radius:8px;border:1px solid #333;background:#1a1a1a;color:#d0d0d0;font-size:14px;cursor:pointer;transition:all 0.12s}
+.btn:hover{border-color:#555;background:#242424}
+.btn:active{transform:scale(0.96)}
+.btn.primary{background:#2a0a0a;border-color:#f44;color:#f66}
+.btn.primary:hover{background:#3a1010}
+#paste-btn{display:none}
+#hotkey-hint{font-size:12px;color:#444;text-align:center;margin-top:4px}
+#settings-toggle{font-size:12px;color:#444;cursor:pointer;border:none;background:none;text-decoration:underline;text-underline-offset:3px;margin-top:4px}
+#settings-toggle:hover{color:#666}
+#settings-panel{width:100%;display:none;flex-direction:column;gap:12px;padding:20px;background:#111;border-radius:12px;border:1px solid #252525;margin-top:4px}
+#settings-panel.open{display:flex}
+.sr{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+.sr label{font-size:14px;color:#999;flex-shrink:0;min-width:110px}
+.sr select,.sr input{background:#1a1a1a;border:1px solid #333;border-radius:6px;color:#ccc;padding:7px 10px;font-size:14px;width:220px}
+.sr select:focus,.sr input:focus{outline:none;border-color:#555}
+.sr textarea{background:#1a1a1a;border:1px solid #333;border-radius:6px;color:#ccc;padding:8px 10px;font-size:13px;width:100%;min-height:80px;resize:vertical;font-family:inherit;line-height:1.5}
+.sr textarea:focus{outline:none;border-color:#555}
+.sr .toggle{position:relative;display:inline-block;width:40px;height:22px;flex-shrink:0}
+.sr .toggle input{opacity:0;width:0;height:0}
+.sr .toggle .slider{position:absolute;cursor:pointer;top:0;left:0;right:0;bottom:0;background:#333;border-radius:22px;transition:0.2s}
+.sr .toggle .slider:before{content:"";position:absolute;height:16px;width:16px;left:3px;bottom:3px;background:#888;border-radius:50%;transition:0.2s}
+.sr .toggle input:checked+.slider{background:#f44}
+.sr .toggle input:checked+.slider:before{transform:translateX(18px);background:#fff}
+.section-label{font-size:12px;font-weight:600;color:#555;text-transform:uppercase;letter-spacing:0.8px;margin-top:12px;margin-bottom:6px}
+.rep-row{display:flex;gap:8px;align-items:center;width:100%}
+.rep-row input{flex:1}
+.rep-row .btn{padding:5px 12px;font-size:13px}
+.mode-tab{display:flex;gap:0;margin-bottom:4px}
+.mode-tab .mt{flex:1;padding:8px 12px;border:1px solid #333;background:#1a1a1a;color:#888;font-size:14px;cursor:pointer;text-align:center}
+.mode-tab .mt:first-child{border-radius:8px 0 0 8px}
+.mode-tab .mt:last-child{border-radius:0 8px 8px 0}
+.mode-tab .mt.active{background:#222;color:#f44;border-color:#f44}
+</style>
+</head>
+<body>
+<div id="app">
+<h1>voicetyper</h1>
+
+<div id="mode-bar">
+<select id="mode-select" onchange="setMode()"></select>
+<label class="auto-toggle"><input type="checkbox" id="mode-auto" onchange="setMode()"> auto</label>
+<span class="mode-label" id="mode-label"></span>
+</div>
+
+<div id="live-box"><span id="live-text" style="color:#555">hold Ctrl+Super and speak…</span></div>
+<div id="status">idle</div>
+
+<div id="results">
+<div class="card">
+<div class="card-label">raw</div>
+<div class="card-text" id="raw-text"></div>
+</div>
+<div class="card">
+<div class="card-label">cleaned</div>
+<div class="card-text" id="cleaned-text"></div>
+</div>
+<div class="btn-row">
+<button class="btn primary" id="paste-btn" onclick="paste()">paste</button>
+<button class="btn" id="retry-btn" onclick="retry()" style="display:none">retry</button>
+</div>
+</div>
+
+<div id="hotkey-hint">hold Ctrl+Super to dictate &bull; release to finalize &bull; auto-pastes</div>
+
+<button id="settings-toggle" onclick="toggleSettings()">settings</button>
+<div id="settings-panel">
+
+<div class="section-label">whisper</div>
+<div class="sr"><label>model</label><select id="sel-model">
+<option value="tiny">tiny</option>
+<option value="base">base</option>
+<option value="small">small</option>
+<option value="medium">medium</option>
+</select></div>
+<div class="sr"><label>compute type</label><select id="sel-ctype">
+<option value="int8">int8</option>
+<option value="default">float32</option>
+<option value="int8_float16">int8+float16</option>
+</select></div>
+
+<div class="section-label">cleanup</div>
+<div class="sr"><label>use OpenRouter</label><label class="toggle"><input id="chk-or" type="checkbox"><span class="slider"></span></label></div>
+<div class="sr"><label>API key</label><input id="inp-orkey" type="password" placeholder="sk-or-..."></div>
+<div class="sr"><label>model</label><input id="inp-ormodel" placeholder="anthropic/claude-3.5-haiku"></div>
+<div class="sr"><label>local Ollama URL</label><input id="inp-url" placeholder="http://localhost:11434"></div>
+<div class="sr"><label>local model</label><input id="inp-ollama" placeholder="qwen2.5:7b-instruct"></div>
+
+<div class="section-label">writing modes</div>
+<div class="mode-tab" id="mode-tabs"></div>
+<div id="mode-editor"></div>
+
+<div class="section-label">replacements</div>
+<div id="replist"></div>
+<div class="btn-row"><button class="btn" onclick="addRep()">+ add replacement</button></div>
+
+<div class="btn-row" style="margin-top:8px">
+<button class="btn primary" onclick="saveSettings()">save</button>
+<button class="btn" onclick="toggleSettings()">close</button>
+</div>
+</div>
+
+</div>
+
+<script>
+let rawText = '', cleanedText = '';
+const liveEl = document.getElementById('live-text');
+const liveBox = document.getElementById('live-box');
+const statusEl = document.getElementById('status');
+const rawEl = document.getElementById('raw-text');
+const cleanedEl = document.getElementById('cleaned-text');
+const pasteBtn = document.getElementById('paste-btn');
+
+let modeData = {modes:{}, current:'General', auto:true};
+
+const evtSource = new EventSource('/live');
+evtSource.onmessage = e => {
+  const d = JSON.parse(e.data);
+  if (d.type === 'live') {
+    const t = d.text || '<span style="color:#555">listening…</span>';
+    liveEl.innerHTML = t;
+    liveBox.classList.add('recording');
+    statusEl.textContent = 'recording…';
+  } else if (d.type === 'done') {
+    liveBox.classList.remove('recording');
+    liveEl.innerHTML = '<span style="color:#555">hold Ctrl+Super and speak…</span>';
+    rawEl.textContent = d.raw || '(no speech)';
+    cleanedEl.textContent = d.cleaned || d.raw || '(no speech)';
+    pasteBtn.style.display = d.cleaned ? 'inline-block' : 'none';
+    document.getElementById('retry-btn').style.display = d.cleaned ? 'inline-block' : 'none';
+    statusEl.textContent = 'done';
+  } else if (d.type === 'cleaning') {
+    statusEl.textContent = 'cleaning…';
+  }
+};
+
+async function paste() {
+  const text = cleanedText || rawText;
+  if (!text) return;
+  statusEl.textContent = 'pasting…';
+  await fetch('/paste', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({text})});
+  statusEl.textContent = 'pasted';
+}
+
+async function retry() {
+  if (!rawText) return;
+  statusEl.textContent = 're-cleaning…';
+  const resp = await fetch('/cleanup', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({text:rawText})});
+  const d = await resp.json();
+  cleanedText = d.cleaned || rawText;
+  cleanedEl.textContent = cleanedText;
+  pasteBtn.style.display = 'inline-block';
+  statusEl.textContent = 'done';
+}
+
+function setMode() {
+  const sel = document.getElementById('mode-select');
+  const auto = document.getElementById('mode-auto').checked;
+  document.getElementById('mode-label').textContent = auto ? '(auto)' : sel.options[sel.selectedIndex]?.text || '';
+  fetch('/modes', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({
+    current: sel.value, auto: auto
+  })});
+}
+
+let editingMode = '';
+
+function buildModeEditor(modes, current) {
+  const names = Object.keys(modes);
+  const tabs = document.getElementById('mode-tabs');
+  tabs.innerHTML = names.map(n => `<div class="mt${n===current?' active':''}" onclick="switchModeTab('${n}')">${n}</div>`).join('');
+  if (!current || !modes[current]) current = names[0] || 'General';
+  editingMode = current;
+  const m = modes[current] || {prompt:'', match:{}};
+  const match = m.match || {};
+  const ed = document.getElementById('mode-editor');
+  ed.innerHTML = `<div class="sr"><label>match class</label><input id="me-class" value="${(match.class||'').replace(/"/g,'&quot;')}" placeholder="regex"></div>
+<div class="sr"><label>match title</label><input id="me-title" value="${(match.title||'').replace(/"/g,'&quot;')}" placeholder="regex"></div>
+<div class="sr" style="flex-direction:column;align-items:stretch"><label style="min-width:0">prompt</label><textarea id="me-prompt" rows="4">${(m.prompt||'').replace(/</g,'&lt;')}</textarea></div>`;
+}
+
+function switchModeTab(name) {
+  const ed = document.getElementById('mode-editor');
+  const prompts = {};
+  document.querySelectorAll('#mode-editor .sr').forEach(r => {});
+  const modes = modeData.modes;
+  if (editingMode && modes[editingMode]) {
+    const p = document.getElementById('me-prompt');
+    const c = document.getElementById('me-class');
+    const t = document.getElementById('me-title');
+    if (p) modes[editingMode].prompt = p.value;
+    if (c) modes[editingMode].match = modes[editingMode].match || {};
+    if (c) modes[editingMode].match.class = c.value;
+    if (t) modes[editingMode].match.title = t.value;
+  }
+  buildModeEditor(modes, name);
+}
+
+function saveSettings() {
+  const reps = [];
+  document.querySelectorAll('.rep-row').forEach(r => {
+    const from = r.querySelector('.rep-from');
+    const to = r.querySelector('.rep-to');
+    if (from && to && from.value.trim())
+      reps.push([from.value.trim(), to.value]);
+  });
+  if (editingMode && modeData.modes[editingMode]) {
+    const p = document.getElementById('me-prompt');
+    const c = document.getElementById('me-class');
+    const t = document.getElementById('me-title');
+    if (p) modeData.modes[editingMode].prompt = p.value;
+    if (c) { modeData.modes[editingMode].match = modeData.modes[editingMode].match || {}; modeData.modes[editingMode].match.class = c.value; }
+    if (t) { modeData.modes[editingMode].match = modeData.modes[editingMode].match || {}; modeData.modes[editingMode].match.title = t.value; }
+  }
+  fetch('/settings', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({
+    whisper_model: document.getElementById('sel-model').value,
+    whisper_compute_type: document.getElementById('sel-ctype').value,
+    use_openrouter: document.getElementById('chk-or').checked,
+    openrouter_key: document.getElementById('inp-orkey').value,
+    openrouter_model: document.getElementById('inp-ormodel').value,
+    ollama_url: document.getElementById('inp-url').value,
+    ollama_model: document.getElementById('inp-ollama').value,
+    replacements: reps,
+    writing_mode: document.getElementById('mode-select').value,
+    writing_mode_auto: document.getElementById('mode-auto').checked,
+    writing_modes: modeData.modes,
+  })});
+  statusEl.textContent = 'saved';
+}
+
+function toggleSettings() {
+  document.getElementById('settings-panel').classList.toggle('open');
+}
+
+function addRep(from, to) {
+  const el = document.createElement('div');
+  el.className = 'rep-row';
+  el.innerHTML = `<input class="rep-from" placeholder="from" value="${from||''}"><input class="rep-to" placeholder="to" value="${to||''}"><button class="btn" onclick="this.parentElement.remove()">x</button>`;
+  document.getElementById('replist').appendChild(el);
+}
+
+(async function(){
+  const [s, m] = await Promise.all([
+    (await fetch('/settings')).json(),
+    (await fetch('/modes')).json(),
+  ]);
+  modeData = m;
+  document.getElementById('sel-model').value = s.whisper_model || 'tiny';
+  document.getElementById('sel-ctype').value = s.whisper_compute_type || 'int8';
+  document.getElementById('chk-or').checked = s.use_openrouter || false;
+  document.getElementById('inp-orkey').value = s.openrouter_key || '';
+  document.getElementById('inp-ormodel').value = s.openrouter_model || 'anthropic/claude-3.5-haiku';
+  document.getElementById('inp-url').value = s.ollama_url || 'http://localhost:11434';
+  document.getElementById('inp-ollama').value = s.ollama_model || 'qwen2.5:7b-instruct';
+  (s.replacements || []).forEach(r => addRep(r[0], r[1]));
+  rawEl.textContent = s._last_raw || '';
+  cleanedEl.textContent = s._last_cleaned || '';
+  if (s._last_cleaned) pasteBtn.style.display = 'inline-block';
+  const sel = document.getElementById('mode-select');
+  const auto = document.getElementById('mode-auto');
+  const names = Object.keys(m.modes || {});
+  sel.innerHTML = names.map(n => `<option value="${n}"${n===m.current?' selected':''}>${n}</option>`).join('');
+  auto.checked = m.auto;
+  document.getElementById('mode-label').textContent = m.auto ? '(auto)' : '';
+  buildModeEditor(m.modes, m.current);
+})();
+</script>
+</body>
+</html>"""
+
+
+class Config:
+    def __init__(self):
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        self.data = dict(DEFAULT_CONFIG)
+        if CONFIG_FILE.exists():
+            with open(CONFIG_FILE) as f:
+                saved = json.load(f)
+            self.data.update(saved)
+            self.data.pop("_last_raw", None)
+            self.data.pop("_last_cleaned", None)
+            self.data.setdefault("replacements", [])
+        self.save()
+
+    def save(self):
+        with open(CONFIG_FILE, "w") as f:
+            json.dump(self.data, f, indent=2)
+
+    def __getitem__(self, key):
+        return self.data[key]
+
+    def __setitem__(self, key, value):
+        self.data[key] = value
+        self.save()
+
+    def get(self, key, default=None):
+        return self.data.get(key, default)
+
+
+config = Config()
+whisper_model = None
+model_lock = threading.Lock()
+live_text = ""
+live_lock = threading.Lock()
+sse_queues = []
+
+
+def log(msg):
+    print(msg, file=sys.stderr, flush=True)
+
+
+def get_whisper():
+    global whisper_model
+    if whisper_model is None:
+        with model_lock:
+            if whisper_model is None:
+                from faster_whisper import WhisperModel
+                log(f"loading whisper ({config['whisper_model']})…")
+                whisper_model = WhisperModel(
+                    config["whisper_model"],
+                    device=config["whisper_device"],
+                    compute_type=config["whisper_compute_type"],
+                )
+                log("whisper loaded")
+    return whisper_model
+
+
+def replace_text(text):
+    reps = config.get("replacements", [])
+    if not reps or not text:
+        return text
+    for from_str, to_str in reps:
+        if from_str:
+            import re
+            text = re.sub(re.escape(from_str), to_str, text, flags=re.IGNORECASE)
+    return text
+
+
+def get_window_context():
+    try:
+        out = subprocess.run(
+            ["hyprctl", "activewindow", "-j"],
+            capture_output=True, text=True, timeout=3,
+        )
+        data = json.loads(out.stdout)
+        return data.get("class", ""), data.get("title", "")
+    except Exception:
+        return "", ""
+
+
+def get_writing_mode(window_class="", window_title=""):
+    modes = config.get("writing_modes", {})
+    if not config.get("writing_mode_auto", True):
+        name = config.get("writing_mode", "General")
+        return name, modes.get(name, {})
+    import re
+    for name, mode in modes.items():
+        match = mode.get("match", {})
+        if isinstance(match, dict):
+            if match.get("class") and re.search(match["class"], window_class, re.IGNORECASE):
+                return name, mode
+            if match.get("title") and re.search(match["title"], window_title, re.IGNORECASE):
+                return name, mode
+    return "General", modes.get("General", {})
+
+
+def decode_audio(audio_bytes: bytes) -> np.ndarray:
+    proc = subprocess.Popen(
+        ["ffmpeg", "-i", "pipe:0", "-f", "f32le", "-ac", "1", "-ar", "16000", "pipe:1"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+    )
+    out, _ = proc.communicate(audio_bytes)
+    if not out:
+        return np.array([], dtype=np.float32)
+    return np.frombuffer(out, dtype=np.float32)
+
+
+def transcribe_audio(audio_bytes: bytes, fmt: str) -> str:
+    audio = decode_audio(audio_bytes)
+    if len(audio) < 1600:
+        return ""
+    model = get_whisper()
+    segments, _ = model.transcribe(audio, beam_size=5, language="en")
+    return replace_text(" ".join(seg.text for seg in segments).strip())
+
+
+def cleanup_text(text: str, window_class="", window_title="") -> str:
+    if not text:
+        return text
+    import requests
+    text = replace_text(text)
+    mode_name, mode_cfg = get_writing_mode(window_class, window_title)
+    system = mode_cfg.get("prompt", DEFAULT_WRITING_MODES.get("General", {}).get("prompt", ""))
+    ctx_parts = []
+    if window_class:
+        ctx_parts.append(f"class: {window_class}")
+    if window_title:
+        title_display = window_title[:200]
+        ctx_parts.append(f"title: {title_display}")
+    ctx = " — ".join(ctx_parts) if ctx_parts else "unknown"
+    user_msg = f"Active window: {ctx}\n\nText: {text}"
+    if config.get("use_openrouter") and config.get("openrouter_key"):
+        try:
+            resp = requests.post(
+                "https://openrouter.ai/api/v1/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {config['openrouter_key']}",
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "model": config["openrouter_model"],
+                    "messages": [
+                        {"role": "system", "content": system},
+                        {"role": "user", "content": user_msg},
+                    ],
+                    "max_tokens": 500,
+                },
+                timeout=30,
+            )
+            resp.raise_for_status()
+            result = resp.json()["choices"][0]["message"]["content"].strip()
+            if "\n\n" in result:
+                result = result.rsplit("\n\n", 1)[-1]
+            return result
+        except Exception as e:
+            log(f"openrouter error: {e}")
+            return text
+    try:
+        resp = requests.post(
+            f"{config['ollama_url']}/api/chat",
+            json={
+                "model": config["ollama_model"],
+                "messages": [
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": user_msg},
+                ],
+                "stream": False,
+            },
+            timeout=60,
+        )
+        resp.raise_for_status()
+        result = resp.json()["message"]["content"].strip()
+        if "\n\n" in result:
+            result = result.rsplit("\n\n", 1)[-1]
+        return result
+    except Exception as e:
+        log(f"cleanup error: {e}")
+        return text
+
+
+def broadcast_sse(data):
+    dead = []
+    for q in sse_queues:
+        try:
+            q.put_nowait(data)
+        except Exception:
+            dead.append(q)
+    for q in dead:
+        try:
+            sse_queues.remove(q)
+        except Exception:
+            pass
+
+
+def show_osd(text, color="rgb(ff4444)"):
+    subprocess.run(["hyprctl", "dismissnotify"], capture_output=True)
+    display = text if len(text) <= 120 else text[-120:]
+    subprocess.run(["hyprctl", "notify", "0", "3000", color, display], capture_output=True)
+
+
+def dismiss_osd():
+    subprocess.run(["hyprctl", "dismissnotify"], capture_output=True)
+
+
+TERMINAL_CLASSES = {
+    "kitty", "alacritty", "foot", "wezterm", "gnome-terminal",
+    "konsole", "xfce4-terminal", "urxvt", "urxvt-256color",
+    "xterm", "xterm-256color", "st", "st-256color", "termite",
+    "terminator", "tilix", "sakura", "lxterminal", "guake",
+    "yakuake", "tilda", "cool-retro-term", "deepin-terminal",
+    "kgx", "blackbox", "contour", "hyper", "pterm", "tabby",
+    "terminal", "ptyxis", "ghostty", "rio", "mintty", "putty",
+}
+
+
+def get_paste_keys():
+    try:
+        out = subprocess.run(
+            ["hyprctl", "activewindow", "-j"],
+            capture_output=True, text=True, timeout=3,
+        )
+        data = json.loads(out.stdout)
+        cls = data.get("class", "")
+        tags = data.get("tags", "")
+        tags_str = tags if isinstance(tags, str) else " ".join(tags)
+        if cls in TERMINAL_CLASSES or "terminal" in tags_str:
+            return ["ctrl", "shift", "v"]
+    except Exception:
+        pass
+    return ["ctrl", "v"]
+
+
+def build_wtype_cmd(keys):
+    modifiers = keys[:-1]
+    key = keys[-1]
+    cmd = ["wtype"]
+    for mod in modifiers:
+        cmd += ["-M", mod]
+    cmd.append(key)
+    for mod in reversed(modifiers):
+        cmd += ["-m", mod]
+    return cmd
+
+
+def build_xdotool_cmd(keys):
+    return ["xdotool", "key", "--clearmodifiers", "+".join(keys)]
+
+
+class Recorder:
+    def __init__(self, sample_rate=16000, device=None):
+        self.sample_rate = sample_rate
+        self.device = device
+        self.chunks = []
+        self.stream = None
+        self.recording = False
+        self.lock = threading.Lock()
+
+    def start(self):
+        with self.lock:
+            self.chunks = []
+            self.recording = True
+        def callback(indata, frames, time_info, status):
+            with self.lock:
+                if self.recording:
+                    self.chunks.append(indata.copy())
+        try:
+            self.stream = sd.InputStream(
+                samplerate=self.sample_rate,
+                device=self.device,
+                channels=1,
+                callback=callback,
+                dtype=np.float32,
+            )
+            self.stream.start()
+        except Exception as e:
+            log(f"recorder error: {e}")
+            with self.lock:
+                self.recording = False
+
+    def get_audio(self):
+        with self.lock:
+            if not self.chunks:
+                return None
+            return np.concatenate(self.chunks).flatten().astype(np.float32)
+
+    def stop(self):
+        with self.lock:
+            self.recording = False
+        s = self.stream
+        if s:
+            try:
+                s.stop()
+                s.close()
+            except Exception:
+                pass
+            self.stream = None
+        with self.lock:
+            if self.chunks:
+                audio = np.concatenate(self.chunks).flatten().astype(np.float32)
+                self.chunks = []
+                return audio
+        return None
+
+
+class Daemon:
+    def __init__(self):
+        self.recorder = Recorder(config["sample_rate"], None)
+        self.ctrl = set()
+        self.super = set()
+        self.recording = False
+        self.processing = False
+        self.model = None
+        self._stop = False
+
+    def _start_web_server(self):
+        port = config["server_port"]
+        class ThreadedHTTPServer(socketserver.ThreadingMixIn, HTTPServer):
+            allow_reuse_address = True
+            daemon_threads = True
+        server = ThreadedHTTPServer(("0.0.0.0", port), Handler)
+        log(f"web ui → http://localhost:{port}")
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    def run(self):
+        log(f"loading whisper ({config['whisper_model']}, {config['whisper_compute_type']})…")
+        from faster_whisper import WhisperModel
+        self.model = WhisperModel(
+            config["whisper_model"],
+            device=config["whisper_device"],
+            compute_type=config["whisper_compute_type"],
+        )
+        log("whisper loaded")
+        self._start_web_server()
+        log("voicetyper ready — hold Ctrl+Super to dictate")
+        log(f"  whisper: {config['whisper_model']} ({config['whisper_compute_type']})")
+        log(f"  cleanup: {'OpenRouter ' + config['openrouter_model'] if config.get('use_openrouter') and config.get('openrouter_key') else config['ollama_model']}")
+        log(f"  web: http://localhost:{config['server_port']}")
+
+        def _signal(_, __):
+            self.stop()
+        signal.signal(signal.SIGTERM, _signal)
+        signal.signal(signal.SIGINT, _signal)
+
+        PID_FILE.write_text(str(os.getpid()))
+        try:
+            self._evdev_loop()
+        finally:
+            PID_FILE.unlink(missing_ok=True)
+
+    def _evdev_loop(self):
+        from evdev import InputDevice, ecodes, list_devices
+        keyboards = []
+        for path in list_devices():
+            try:
+                dev = InputDevice(path)
+                caps = dev.capabilities()
+                if ecodes.EV_KEY in caps and ecodes.KEY_ENTER in caps.get(ecodes.EV_KEY, []):
+                    keyboards.append(dev)
+            except Exception:
+                pass
+        poller = select.poll()
+        fd_map = {}
+        for dev in keyboards:
+            fd_map[dev.fd] = dev
+            poller.register(dev.fd, select.POLLIN)
+        CTRL = {ecodes.KEY_LEFTCTRL, ecodes.KEY_RIGHTCTRL}
+        SUPER = {ecodes.KEY_LEFTMETA, ecodes.KEY_RIGHTMETA}
+        while not self._stop:
+            for fd, _ in poller.poll(200):
+                dev = fd_map[fd]
+                for event in dev.read():
+                    if event.type != ecodes.EV_KEY:
+                        continue
+                    if event.code in CTRL:
+                        if event.value == 1:
+                            self.ctrl.add(event.code)
+                        elif event.value == 0:
+                            self.ctrl.discard(event.code)
+                    elif event.code in SUPER:
+                        if event.value == 1:
+                            self.super.add(event.code)
+                        elif event.value == 0:
+                            self.super.discard(event.code)
+                    self._check_state()
+
+    def _check_state(self):
+        held = bool(self.ctrl and self.super)
+        if held and not self.recording and not self.processing:
+            self.recording = True
+            self.recorder.start()
+            log("\n🔴 recording...")
+            threading.Thread(target=self._live_loop, daemon=True).start()
+        elif not held and self.recording:
+            self.recording = False
+            threading.Thread(target=self._process, daemon=True).start()
+
+    def _live_loop(self):
+        last_text = ""
+        last_len_samples = 0
+        while self.recording:
+            time.sleep(1.2)
+            audio = self.recorder.get_audio()
+            if audio is None or len(audio) < 1600:
+                continue
+            try:
+                segments, _ = self.model.transcribe(audio, beam_size=1, language="en")
+                text = replace_text(" ".join(seg.text for seg in segments).strip())
+            except Exception:
+                continue
+            if text and text != last_text:
+                last_text = text
+                show_osd(text)
+                broadcast_sse({"type": "live", "text": text})
+            last_len_samples = len(audio)
+
+    def _process(self):
+        self.processing = True
+        try:
+            log("⏹ stopped")
+            broadcast_sse({"type": "cleaning"})
+            audio = self.recorder.stop()
+            if audio is None or len(audio) < 1600:
+                log("no speech detected")
+                dismiss_osd()
+                broadcast_sse({"type": "done", "raw": "", "cleaned": ""})
+                return
+            dur = len(audio) / config["sample_rate"]
+            log(f"transcribing ({dur:.1f}s)...")
+            segments, _ = self.model.transcribe(audio, beam_size=5, language="en")
+            text = replace_text(" ".join(seg.text for seg in segments).strip())
+            if not text:
+                log("no speech detected")
+                dismiss_osd()
+                broadcast_sse({"type": "done", "raw": "", "cleaned": ""})
+                return
+            log(f"📝 raw: {text[:120]}")
+            wc, wt = get_window_context()
+            log(f"  window: {wc} — {wt[:80] if wt else '(unknown)'}")
+            cleaned = cleanup_text(text, wc, wt)
+            cleaned_short = cleaned[:120]
+            log(f"✨ cleaned: {cleaned_short}")
+            data = cleaned.encode("utf-8")
+            for copy_cmd in (["wl-copy"], ["xclip", "-selection", "clipboard"]):
+                try:
+                    proc = subprocess.Popen(copy_cmd, stdin=subprocess.PIPE)
+                    proc.communicate(data)
+                    if proc.returncode == 0:
+                        break
+                except Exception:
+                    continue
+            paste_keys = get_paste_keys()
+            for paste_cmd in (
+                build_wtype_cmd(paste_keys),
+                build_xdotool_cmd(paste_keys),
+            ):
+                try:
+                    subprocess.run(paste_cmd, timeout=3)
+                    break
+                except Exception:
+                    continue
+            log("✓ pasted")
+            dismiss_osd()
+            config.data["_last_raw"] = text
+            config.data["_last_cleaned"] = cleaned
+            broadcast_sse({"type": "done", "raw": text, "cleaned": cleaned})
+        except Exception as e:
+            log(f"error: {e}")
+            import traceback
+            traceback.print_exc(file=sys.stderr)
+        finally:
+            self.processing = False
+
+    def stop(self):
+        self._stop = True
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/":
+            self.send_response(200)
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(HTML.encode("utf-8"))
+        elif self.path == "/settings":
+            self._ok(config.data)
+        elif self.path == "/modes":
+            self._ok({
+                "current": config.get("writing_mode", "General"),
+                "auto": config.get("writing_mode_auto", True),
+                "modes": config.get("writing_modes", {}),
+            })
+        elif self.path == "/live":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "keep-alive")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            q = queue.Queue()
+            sse_queues.append(q)
+            try:
+                while True:
+                    data = q.get()
+                    self.wfile.write(f"data: {json.dumps(data)}\n\n".encode())
+                    self.wfile.flush()
+            except Exception:
+                pass
+            finally:
+                try:
+                    sse_queues.remove(q)
+                except Exception:
+                    pass
+        else:
+            self._err(404)
+
+    def _ok(self, data):
+        self.send_response(200)
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(json.dumps(data).encode() if isinstance(data, dict) else data)
+
+    def _err(self, code=404):
+        self.send_response(code)
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.end_headers()
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.end_headers()
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", 0))
+        body = self.rfile.read(length) if length else b"{}"
+        if self.path == "/transcribe":
+            data = json.loads(body)
+            audio_b64 = data.get("audio", "")
+            fmt = data.get("format", "webm")
+            try:
+                audio_bytes = base64.b64decode(audio_b64)
+                log(f"transcribing ({len(audio_bytes)} bytes)…")
+                raw = transcribe_audio(audio_bytes, fmt)
+                log(f"raw: {raw[:100] if raw else '(empty)'}")
+                wc, wt = get_window_context()
+                cleaned = cleanup_text(raw, wc, wt) if raw else ""
+                resp = {"raw": raw, "cleaned": cleaned}
+            except Exception as e:
+                log(f"transcribe error: {e}")
+                resp = {"raw": "", "cleaned": "", "error": str(e)}
+            self._ok(resp)
+        elif self.path == "/cleanup":
+            data = json.loads(body)
+            text = data.get("text", "")
+            wc, wt = get_window_context()
+            cleaned = cleanup_text(text, wc, wt)
+            self._ok({"cleaned": cleaned})
+        elif self.path == "/paste":
+            data = json.loads(body)
+            text = data.get("text", "")
+            for copy_cmd in (["wl-copy"], ["xclip", "-selection", "clipboard"]):
+                try:
+                    proc = subprocess.Popen(copy_cmd, stdin=subprocess.PIPE)
+                    proc.communicate(text.encode("utf-8"))
+                    if proc.returncode == 0:
+                        break
+                except Exception:
+                    continue
+            paste_keys = get_paste_keys()
+            for paste_cmd in (
+                build_wtype_cmd(paste_keys),
+                build_xdotool_cmd(paste_keys),
+            ):
+                try:
+                    subprocess.run(paste_cmd, timeout=3)
+                    break
+                except Exception:
+                    continue
+            self._ok({"ok": True})
+        elif self.path == "/settings":
+            data = json.loads(body)
+            for k in ("whisper_model", "whisper_compute_type", "ollama_url", "ollama_model", "openrouter_key", "openrouter_model"):
+                if k in data:
+                    config[k] = data[k]
+            if "use_openrouter" in data:
+                config["use_openrouter"] = bool(data["use_openrouter"])
+            if "replacements" in data:
+                config["replacements"] = [[str(a), str(b)] for a, b in data["replacements"]]
+            if "writing_mode_auto" in data:
+                config["writing_mode_auto"] = bool(data["writing_mode_auto"])
+            if "writing_mode" in data:
+                config["writing_mode"] = data["writing_mode"]
+            if "writing_modes" in data:
+                config["writing_modes"] = data["writing_modes"]
+            if "whisper_model" in data:
+                global whisper_model
+                with model_lock:
+                    whisper_model = None
+            if "whisper_compute_type" in data:
+                with model_lock:
+                    whisper_model = None
+            config.save()
+            self._ok({"ok": True})
+        elif self.path == "/modes":
+            data = json.loads(body)
+            if "current" in data:
+                config["writing_mode"] = data["current"]
+            if "auto" in data:
+                config["writing_mode_auto"] = bool(data["auto"])
+            if "modes" in data:
+                config["writing_modes"] = data["modes"]
+            config.save()
+            self._ok({"ok": True})
+        else:
+            self._err(404)
+
+    def log_message(self, format, *args):
+        pass
+
+
+def start_server():
+    class ThreadedHTTPServer(socketserver.ThreadingMixIn, HTTPServer):
+        allow_reuse_address = True
+        daemon_threads = True
+    port = config["server_port"]
+    server = ThreadedHTTPServer(("0.0.0.0", port), Handler)
+    log(f"voicetyper → http://localhost:{port}")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        server.shutdown()
+
+
+def open_settings():
+    import tkinter as tk
+    from tkinter import ttk
+    root = tk.Tk()
+    root.title("Voicetyper Settings")
+    root.geometry("460x380")
+    root.resizable(False, False)
+    c = Config()
+    f = ttk.Frame(root, padding=20)
+    f.pack(fill="both", expand=True)
+    row = 0
+    ttk.Label(f, text="Voicetyper", font=("", 16, "bold")).grid(row=row, column=0, columnspan=2, pady=(0, 16), sticky="w")
+    row += 1
+    ttk.Label(f, text="Whisper Model:").grid(row=row, column=0, sticky="w", pady=4)
+    m = tk.StringVar(value=c["whisper_model"])
+    ttk.Combobox(f, textvariable=m, values=["tiny", "base", "small", "medium"], state="readonly", width=20).grid(row=row, column=1, sticky="w", pady=4)
+    row += 1
+    ttk.Label(f, text="Compute Type:").grid(row=row, column=0, sticky="w", pady=4)
+    ct = tk.StringVar(value=c["whisper_compute_type"])
+    ttk.Combobox(f, textvariable=ct, values=["int8", "default", "int8_float16"], state="readonly", width=20).grid(row=row, column=1, sticky="w", pady=4)
+    row += 1
+    ttk.Label(f, text="Ollama URL:").grid(row=row, column=0, sticky="w", pady=4)
+    u = tk.StringVar(value=c["ollama_url"])
+    ttk.Entry(f, textvariable=u, width=30).grid(row=row, column=1, sticky="w", pady=4)
+    row += 1
+    ttk.Label(f, text="Ollama Model:").grid(row=row, column=0, sticky="w", pady=4)
+    o = tk.StringVar(value=c["ollama_model"])
+    ttk.Entry(f, textvariable=o, width=30).grid(row=row, column=1, sticky="w", pady=4)
+    row += 1
+    ttk.Label(f, text="Server Port:").grid(row=row, column=0, sticky="w", pady=4)
+    p = tk.StringVar(value=str(c["server_port"]))
+    ttk.Entry(f, textvariable=p, width=10).grid(row=row, column=1, sticky="w", pady=4)
+    row += 1
+    s = tk.StringVar()
+    def save():
+        c["whisper_model"] = m.get()
+        c["whisper_compute_type"] = ct.get()
+        c["ollama_url"] = u.get().rstrip("/")
+        c["ollama_model"] = o.get()
+        c["server_port"] = int(p.get())
+        c.save()
+        s.set("saved")
+        root.after(1500, root.destroy)
+    ttk.Button(f, text="Save", command=save).grid(row=row, column=0, pady=16)
+    ttk.Button(f, text="Cancel", command=root.destroy).grid(row=row, column=1, pady=16)
+    row += 1
+    ttk.Label(f, textvariable=s, foreground="green").grid(row=row, column=0, columnspan=2)
+    root.mainloop()
+
+
+def main():
+    if "--serve" in sys.argv or "--web" in sys.argv:
+        start_server()
+        return
+    if "--settings" in sys.argv:
+        open_settings()
+        return
+    if "--status" in sys.argv:
+        if PID_FILE.exists() and os.path.isdir(f"/proc/{PID_FILE.read_text().strip()}"):
+            log(f"voicetyper running (pid {PID_FILE.read_text().strip()})")
+        else:
+            log("not running")
+            PID_FILE.unlink(missing_ok=True)
+        return
+    if "--kill" in sys.argv or "--stop" in sys.argv:
+        if PID_FILE.exists():
+            try:
+                os.kill(int(PID_FILE.read_text().strip()), 15)
+                PID_FILE.unlink(missing_ok=True)
+                log("stopped")
+            except Exception:
+                PID_FILE.unlink(missing_ok=True)
+        else:
+            log("not running")
+        return
+    Daemon().run()
+
+
+if __name__ == "__main__":
+    main()
