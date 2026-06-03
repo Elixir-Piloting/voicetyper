@@ -70,57 +70,103 @@ HTML = """<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>voicetyper</title>
 <style>
+:root{--bg:#0d0d0d;--surface:#141414;--surface2:#1c1c1c;--surface3:#242424;--border:#2a2a2a;--border2:#333;--text:#e0e0e0;--text2:#999;--text3:#666;--accent:#f44;--accent-dim:#2a0a0a}
 *{margin:0;padding:0;box-sizing:border-box}
-body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',system-ui,sans-serif;background:#0d0d0d;color:#e0e0e0;display:flex;justify-content:center;align-items:flex-start;min-height:100vh}
-#app{width:620px;padding:32px 40px;display:flex;flex-direction:column;align-items:center;gap:20px}
-h1{font-size:22px;font-weight:600;letter-spacing:-0.4px;color:#555;width:100%}
-#mode-bar{width:100%;display:flex;gap:12px;align-items:center;flex-wrap:wrap}
-#mode-bar select{background:#1a1a1a;border:1px solid #333;border-radius:8px;color:#ccc;padding:8px 12px;font-size:15px;min-width:140px}
-#mode-bar select:focus{outline:none;border-color:#555}
-#mode-bar .mode-label{font-size:13px;color:#666}
-#mode-bar .auto-toggle{display:flex;align-items:center;gap:6px;font-size:14px;color:#888;cursor:pointer}
-#mode-bar .auto-toggle input[type=checkbox]{width:18px;height:18px;accent-color:#f44;cursor:pointer}
-#live-box{width:100%;min-height:72px;background:#111;border:1px solid #282828;border-radius:14px;padding:20px;font-size:18px;line-height:1.6;color:#d0d0d0;white-space:pre-wrap;word-wrap:break-word;transition:border-color 0.15s}
-#live-box.recording{border-color:#f44;box-shadow:0 0 24px rgba(255,68,68,0.1)}
-#status{font-size:14px;color:#555}
+body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',system-ui,sans-serif;background:var(--bg);color:var(--text);display:flex;justify-content:center;align-items:flex-start;min-height:100vh;-webkit-font-smoothing:antialiased}
+#app{width:620px;padding:40px 48px;display:flex;flex-direction:column;align-items:center;gap:24px}
+h1{font-size:20px;font-weight:700;letter-spacing:-0.3px;color:var(--text3);width:100%}
+#mode-bar{width:100%;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+#mode-bar select{background:var(--surface2);border:1px solid var(--border2);border-radius:10px;color:var(--text);padding:10px 14px;font-size:14px;min-width:140px;cursor:pointer;transition:border-color 0.15s}
+#mode-bar select:focus{outline:none;border-color:var(--accent)}
+#mode-bar .mode-label{font-size:13px;color:var(--text3)}
+#mode-bar .auto-toggle{display:flex;align-items:center;gap:7px;font-size:13px;color:var(--text2);cursor:pointer;user-select:none;padding:8px 14px;border-radius:10px;border:1px solid var(--border2);background:var(--surface2);transition:border-color 0.15s}
+#mode-bar .auto-toggle:hover{border-color:var(--text3)}
+#mode-bar .auto-toggle input[type=checkbox]{width:16px;height:16px;accent-color:var(--accent);cursor:pointer}
+#live-box{width:100%;min-height:80px;background:var(--surface);border:1px solid var(--border);border-radius:16px;padding:24px;font-size:18px;line-height:1.65;color:#d0d0d0;white-space:pre-wrap;word-wrap:break-word;transition:border-color 0.2s,box-shadow 0.2s}
+#live-box.recording{border-color:var(--accent);box-shadow:0 0 32px rgba(255,68,68,0.08)}
+#status{font-size:13px;color:var(--text3);letter-spacing:0.3px}
 #results{width:100%;display:flex;flex-direction:column;gap:16px}
-.card{background:#141414;border:1px solid #252525;border-radius:12px;padding:18px 20px}
-.card-label{font-size:11px;font-weight:600;color:#555;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:8px}
-.card-text{font-size:15px;line-height:1.6;color:#ccc;word-wrap:break-word;min-height:22px;white-space:pre-wrap}
-#cleaned-text{color:#e8e8e8}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:20px 24px}
+.card-label{font-size:11px;font-weight:600;color:var(--text3);text-transform:uppercase;letter-spacing:0.7px;margin-bottom:10px}
+.card-text{font-size:15px;line-height:1.65;color:var(--text);word-wrap:break-word;min-height:22px;white-space:pre-wrap}
+#cleaned-text{color:#eee}
 .btn-row{display:flex;gap:10px;flex-wrap:wrap;justify-content:center}
-.btn{padding:8px 20px;border-radius:8px;border:1px solid #333;background:#1a1a1a;color:#d0d0d0;font-size:14px;cursor:pointer;transition:all 0.12s}
-.btn:hover{border-color:#555;background:#242424}
-.btn:active{transform:scale(0.96)}
-.btn.primary{background:#2a0a0a;border-color:#f44;color:#f66}
-.btn.primary:hover{background:#3a1010}
+.btn{padding:10px 24px;border-radius:10px;border:1px solid var(--border2);background:var(--surface2);color:var(--text);font-size:14px;font-weight:500;cursor:pointer;transition:all 0.12s;user-select:none}
+.btn:hover{border-color:var(--text3);background:var(--surface3)}
+.btn:active{transform:scale(0.97)}
+.btn.primary{background:var(--accent-dim);border-color:var(--accent);color:var(--accent)}
+.btn.primary:hover{background:#3d0f0f}
 #paste-btn{display:none}
-#hotkey-hint{font-size:12px;color:#444;text-align:center;margin-top:4px}
-#settings-toggle{font-size:12px;color:#444;cursor:pointer;border:none;background:none;text-decoration:underline;text-underline-offset:3px;margin-top:4px}
-#settings-toggle:hover{color:#666}
-#settings-panel{width:100%;display:none;flex-direction:column;gap:12px;padding:20px;background:#111;border-radius:12px;border:1px solid #252525;margin-top:4px}
-#settings-panel.open{display:flex}
-.sr{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
-.sr label{font-size:14px;color:#999;flex-shrink:0;min-width:110px}
-.sr select,.sr input{background:#1a1a1a;border:1px solid #333;border-radius:6px;color:#ccc;padding:7px 10px;font-size:14px;width:220px}
-.sr select:focus,.sr input:focus{outline:none;border-color:#555}
-.sr textarea{background:#1a1a1a;border:1px solid #333;border-radius:6px;color:#ccc;padding:8px 10px;font-size:13px;width:100%;min-height:80px;resize:vertical;font-family:inherit;line-height:1.5}
-.sr textarea:focus{outline:none;border-color:#555}
-.sr .toggle{position:relative;display:inline-block;width:40px;height:22px;flex-shrink:0}
-.sr .toggle input{opacity:0;width:0;height:0}
-.sr .toggle .slider{position:absolute;cursor:pointer;top:0;left:0;right:0;bottom:0;background:#333;border-radius:22px;transition:0.2s}
-.sr .toggle .slider:before{content:"";position:absolute;height:16px;width:16px;left:3px;bottom:3px;background:#888;border-radius:50%;transition:0.2s}
-.sr .toggle input:checked+.slider{background:#f44}
-.sr .toggle input:checked+.slider:before{transform:translateX(18px);background:#fff}
-.section-label{font-size:12px;font-weight:600;color:#555;text-transform:uppercase;letter-spacing:0.8px;margin-top:12px;margin-bottom:6px}
+#hotkey-hint{font-size:12px;color:var(--text3);text-align:center;margin-top:4px}
+#settings-btn{font-size:13px;color:var(--text3);cursor:pointer;border:none;background:none;text-decoration:underline;text-underline-offset:3px;margin-top:6px;transition:color 0.15s}
+#settings-btn:hover{color:var(--text2)}
+
+/* Modal */
+#modal-overlay{position:fixed;inset:0;background:rgba(0,0,0,0.7);backdrop-filter:blur(6px);z-index:100;display:none;align-items:center;justify-content:center;padding:24px;animation:fadeIn 0.15s}
+#modal-overlay.open{display:flex}
+@keyframes fadeIn{from{opacity:0}to{opacity:1}}
+@keyframes slideUp{from{opacity:0;transform:translateY(16px) scale(0.97)}to{opacity:1;transform:translateY(0) scale(1)}}
+#modal{background:var(--surface);border:1px solid var(--border2);border-radius:18px;width:640px;max-height:calc(100vh - 48px);display:flex;flex-direction:column;animation:slideUp 0.2s}
+#modal-header{display:flex;align-items:center;justify-content:space-between;padding:20px 28px 0 28px;flex-shrink:0}
+#modal-header h2{font-size:17px;font-weight:700;color:var(--text);letter-spacing:-0.3px}
+#modal-close{width:30px;height:30px;border-radius:8px;border:1px solid var(--border2);background:var(--surface2);color:var(--text2);font-size:15px;cursor:pointer;display:flex;align-items:center;justify-content:center;transition:all 0.12s}
+#modal-close:hover{background:var(--surface3);border-color:var(--text3);color:var(--text)}
+
+/* Tab bar in modal */
+#modal-tabs{display:flex;gap:0;padding:16px 28px 0 28px;border-bottom:1px solid var(--border);flex-shrink:0}
+#modal-tabs .mtab{padding:9px 18px;font-size:13px;font-weight:500;color:var(--text3);cursor:pointer;border-bottom:2px solid transparent;transition:all 0.12s;margin-bottom:-1px;user-select:none}
+#modal-tabs .mtab:hover{color:var(--text2)}
+#modal-tabs .mtab.active{color:var(--accent);border-bottom-color:var(--accent)}
+#modal-content{overflow-y:auto;padding:20px 28px 24px 28px;flex:1;min-height:0}
+#modal-content::-webkit-scrollbar{width:6px}
+#modal-content::-webkit-scrollbar-track{background:transparent}
+#modal-content::-webkit-scrollbar-thumb{background:var(--border2);border-radius:3px}
+
+/* Tab content panels */
+.tab-pane{display:none;flex-direction:column;gap:2px}
+.tab-pane.active{display:flex}
+
+/* Settings form rows */
+.f-row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 0;border-bottom:1px solid rgba(255,255,255,0.03)}
+.f-row:last-child{border-bottom:none}
+.f-row label{font-size:13px;color:var(--text2);flex-shrink:0;min-width:80px}
+.f-row .hint{font-size:11px;color:var(--text3);margin-left:80px;margin-top:-4px;margin-bottom:4px}
+.f-row input,.f-row select{background:var(--surface2);border:1px solid var(--border2);border-radius:10px;color:var(--text);padding:10px 14px;font-size:14px;width:240px;transition:border-color 0.15s}
+.f-row input:focus,.f-row select:focus{outline:none;border-color:var(--accent)}
+.f-row input::placeholder{color:var(--text3)}
+.f-row textarea{background:var(--surface2);border:1px solid var(--border2);border-radius:10px;color:var(--text);padding:12px 14px;font-size:14px;width:100%;min-height:110px;resize:vertical;font-family:inherit;line-height:1.6;transition:border-color 0.15s}
+.f-row textarea:focus{outline:none;border-color:var(--accent)}
+.f-row textarea::placeholder{color:var(--text3)}
+.f-col{flex-direction:column;align-items:stretch !important}
+.f-col label{margin-bottom:6px}
+
+/* Toggle switch */
+.tgl{position:relative;display:inline-block;width:44px;height:26px;flex-shrink:0;cursor:pointer}
+.tgl input{opacity:0;width:0;height:0}
+.tgl .sl{position:absolute;inset:0;background:var(--border2);border-radius:26px;transition:0.2s}
+.tgl .sl::before{content:"";position:absolute;height:20px;width:20px;left:3px;bottom:3px;background:#777;border-radius:50%;transition:0.2s}
+.tgl input:checked+.sl{background:var(--accent)}
+.tgl input:checked+.sl::before{transform:translateX(18px);background:#fff}
+
+/* Replacement rows */
+#replist{display:flex;flex-direction:column;gap:8px}
 .rep-row{display:flex;gap:8px;align-items:center;width:100%}
-.rep-row input{flex:1}
-.rep-row .btn{padding:5px 12px;font-size:13px}
-.mode-tab{display:flex;gap:0;margin-bottom:4px}
-.mode-tab .mt{flex:1;padding:8px 12px;border:1px solid #333;background:#1a1a1a;color:#888;font-size:14px;cursor:pointer;text-align:center}
-.mode-tab .mt:first-child{border-radius:8px 0 0 8px}
-.mode-tab .mt:last-child{border-radius:0 8px 8px 0}
-.mode-tab .mt.active{background:#222;color:#f44;border-color:#f44}
+.rep-row input{flex:1;background:var(--surface2);border:1px solid var(--border2);border-radius:10px;color:var(--text);padding:9px 12px;font-size:14px;transition:border-color 0.15s}
+.rep-row input:focus{outline:none;border-color:var(--accent)}
+.rep-row input::placeholder{color:var(--text3)}
+.rep-row .btn{padding:6px 14px;font-size:13px}
+
+/* Mode sub-tabs */
+.sub-tab{display:flex;gap:0;margin-bottom:8px}
+.sub-tab .st{flex:1;padding:9px 12px;border:1px solid var(--border2);background:var(--surface2);color:var(--text3);font-size:13px;font-weight:500;cursor:pointer;text-align:center;transition:all 0.12s}
+.sub-tab .st:first-child{border-radius:10px 0 0 10px}
+.sub-tab .st:last-child{border-radius:0 10px 10px 0}
+.sub-tab .st+.st{border-left:0}
+.sub-tab .st.active{background:var(--accent-dim);color:var(--accent);border-color:var(--accent);position:relative;z-index:1}
+.sub-tab .st:not(.active):hover{background:var(--surface3);color:var(--text)}
+
+/* Modal footer */
+#modal-footer{display:flex;gap:10px;justify-content:flex-end;padding:14px 28px 20px 28px;border-top:1px solid var(--border);flex-shrink:0}
 </style>
 </head>
 <body>
@@ -153,43 +199,68 @@ h1{font-size:22px;font-weight:600;letter-spacing:-0.4px;color:#555;width:100%}
 
 <div id="hotkey-hint">hold Ctrl+Super to dictate &bull; release to finalize &bull; auto-pastes</div>
 
-<button id="settings-toggle" onclick="toggleSettings()">settings</button>
-<div id="settings-panel">
+<button id="settings-btn" onclick="openModal()">settings</button>
 
-<div class="section-label">whisper</div>
-<div class="sr"><label>model</label><select id="sel-model">
+</div>
+
+<div id="modal-overlay" onclick="if(event.target===this)closeModal()">
+<div id="modal">
+<div id="modal-header">
+<h2>settings</h2>
+<button id="modal-close" onclick="closeModal()">&times;</button>
+</div>
+<div id="modal-tabs">
+<div class="mtab active" data-tab="speech" onclick="switchTab('speech')">Speech</div>
+<div class="mtab" data-tab="cleanup" onclick="switchTab('cleanup')">Cleanup</div>
+<div class="mtab" data-tab="modes" onclick="switchTab('modes')">Modes</div>
+<div class="mtab" data-tab="reps" onclick="switchTab('reps')">Replacements</div>
+</div>
+
+<div id="modal-content">
+
+<!-- SPEECH TAB -->
+<div class="tab-pane active" id="pane-speech">
+<div class="f-row"><label>Model</label><select id="sel-model">
 <option value="tiny">tiny</option>
 <option value="base">base</option>
 <option value="small">small</option>
 <option value="medium">medium</option>
 </select></div>
-<div class="sr"><label>compute type</label><select id="sel-ctype">
+<div class="f-row"><label>Compute</label><select id="sel-ctype">
 <option value="int8">int8</option>
 <option value="default">float32</option>
 <option value="int8_float16">int8+float16</option>
 </select></div>
+</div>
 
-<div class="section-label">cleanup</div>
-<div class="sr"><label>use OpenRouter</label><label class="toggle"><input id="chk-or" type="checkbox"><span class="slider"></span></label></div>
-<div class="sr"><label>API key</label><input id="inp-orkey" type="password" placeholder="sk-or-..."></div>
-<div class="sr"><label>model</label><input id="inp-ormodel" placeholder="anthropic/claude-3.5-haiku"></div>
-<div class="sr"><label>local Ollama URL</label><input id="inp-url" placeholder="http://localhost:11434"></div>
-<div class="sr"><label>local model</label><input id="inp-ollama" placeholder="qwen2.5:7b-instruct"></div>
+<!-- CLEANUP TAB -->
+<div class="tab-pane" id="pane-cleanup">
+<div class="f-row"><label>OpenRouter</label><label class="tgl"><input id="chk-or" type="checkbox"><span class="sl"></span></label></div>
+<div class="f-row"><label>API key</label><input id="inp-orkey" type="password" placeholder="sk-or-..."></div>
+<div class="f-row"><label>Model</label><input id="inp-ormodel" type="text" placeholder="anthropic/claude-3.5-haiku"></div>
+<div class="f-row"><label>Ollama URL</label><input id="inp-url" type="text" placeholder="http://localhost:11434"></div>
+<div class="f-row"><label>Ollama model</label><input id="inp-ollama" type="text" placeholder="qwen2.5:7b-instruct"></div>
+</div>
 
-<div class="section-label">writing modes</div>
-<div class="mode-tab" id="mode-tabs"></div>
+<!-- MODES TAB -->
+<div class="tab-pane" id="pane-modes">
+<div class="sub-tab" id="mode-tabs"></div>
 <div id="mode-editor"></div>
+</div>
 
-<div class="section-label">replacements</div>
+<!-- REPLACEMENTS TAB -->
+<div class="tab-pane" id="pane-reps">
 <div id="replist"></div>
-<div class="btn-row"><button class="btn" onclick="addRep()">+ add replacement</button></div>
-
-<div class="btn-row" style="margin-top:8px">
-<button class="btn primary" onclick="saveSettings()">save</button>
-<button class="btn" onclick="toggleSettings()">close</button>
-</div>
+<div class="btn-row" style="margin-top:8px"><button class="btn" onclick="addRep()">+ add replacement</button></div>
 </div>
 
+</div>
+
+<div id="modal-footer">
+<button class="btn" onclick="closeModal()">Cancel</button>
+<button class="btn primary" onclick="saveSettings()">Save</button>
+</div>
+</div>
 </div>
 
 <script>
@@ -252,26 +323,29 @@ function setMode() {
   })});
 }
 
+function switchTab(name) {
+  document.querySelectorAll('#modal-tabs .mtab').forEach(t => t.classList.toggle('active', t.dataset.tab === name));
+  document.querySelectorAll('.tab-pane').forEach(p => p.classList.toggle('active', p.id === 'pane-' + name));
+}
+
 let editingMode = '';
 
 function buildModeEditor(modes, current) {
   const names = Object.keys(modes);
   const tabs = document.getElementById('mode-tabs');
-  tabs.innerHTML = names.map(n => `<div class="mt${n===current?' active':''}" onclick="switchModeTab('${n}')">${n}</div>`).join('');
+  tabs.innerHTML = names.map(n => `<div class="st${n===current?' active':''}" onclick="switchModeTab('${n}')">${n}</div>`).join('');
   if (!current || !modes[current]) current = names[0] || 'General';
   editingMode = current;
   const m = modes[current] || {prompt:'', match:{}};
   const match = m.match || {};
   const ed = document.getElementById('mode-editor');
-  ed.innerHTML = `<div class="sr"><label>match class</label><input id="me-class" value="${(match.class||'').replace(/"/g,'&quot;')}" placeholder="regex"></div>
-<div class="sr"><label>match title</label><input id="me-title" value="${(match.title||'').replace(/"/g,'&quot;')}" placeholder="regex"></div>
-<div class="sr" style="flex-direction:column;align-items:stretch"><label style="min-width:0">prompt</label><textarea id="me-prompt" rows="4">${(m.prompt||'').replace(/</g,'&lt;')}</textarea></div>`;
+  ed.innerHTML = `<div class="f-row"><label>Class</label><input id="me-class" type="text" value="${(match.class||'').replace(/"/g,'&quot;')}" placeholder="regex to match window class"></div>
+<div class="f-row"><label>Title</label><input id="me-title" type="text" value="${(match.title||'').replace(/"/g,'&quot;')}" placeholder="regex to match window title"></div>
+<div class="f-row f-col"><label>System prompt</label><textarea id="me-prompt" rows="5">${(m.prompt||'').replace(/</g,'&lt;')}</textarea></div>`;
 }
 
 function switchModeTab(name) {
   const ed = document.getElementById('mode-editor');
-  const prompts = {};
-  document.querySelectorAll('#mode-editor .sr').forEach(r => {});
   const modes = modeData.modes;
   if (editingMode && modes[editingMode]) {
     const p = document.getElementById('me-prompt');
@@ -317,14 +391,20 @@ function saveSettings() {
   statusEl.textContent = 'saved';
 }
 
-function toggleSettings() {
-  document.getElementById('settings-panel').classList.toggle('open');
+function openModal() {
+  document.getElementById('modal-overlay').classList.add('open');
+  document.body.style.overflow = 'hidden';
 }
+function closeModal() {
+  document.getElementById('modal-overlay').classList.remove('open');
+  document.body.style.overflow = '';
+}
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
 
 function addRep(from, to) {
   const el = document.createElement('div');
   el.className = 'rep-row';
-  el.innerHTML = `<input class="rep-from" placeholder="from" value="${from||''}"><input class="rep-to" placeholder="to" value="${to||''}"><button class="btn" onclick="this.parentElement.remove()">x</button>`;
+  el.innerHTML = `<input class="rep-from" type="text" placeholder="from" value="${from||''}"><input class="rep-to" type="text" placeholder="to" value="${to||''}"><button class="btn" onclick="this.parentElement.remove()">x</button>`;
   document.getElementById('replist').appendChild(el);
 }
 
