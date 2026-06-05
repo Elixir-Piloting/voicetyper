@@ -664,6 +664,7 @@ def transcribe_with_groq(audio: np.ndarray) -> str:
         transcription = client.audio.transcriptions.create(
             file=("audio.wav", audio_bytes),
             model=config.get("groq_stt_model", "whisper-large-v3"),
+            language="en",
             temperature=0,
             response_format="verbose_json",
         )
@@ -805,6 +806,8 @@ TERMINAL_CLASSES = {
     "yakuake", "tilda", "cool-retro-term", "deepin-terminal",
     "kgx", "blackbox", "contour", "hyper", "pterm", "tabby",
     "terminal", "ptyxis", "ghostty", "rio", "mintty", "putty",
+    "code-oss", "cursor", "opencode", "antigravity",
+    "Code", "code", "nvim", "neovim",
 }
 
 
